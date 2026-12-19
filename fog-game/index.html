@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>FOG — Part 1</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;color:#cfd6dc;
+    font-family:"Helvetica Neue",Helvetica,Arial,sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;background:#000}
+  .layer{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+  #title{background:radial-gradient(ellipse at center,rgba(0,0,0,.35),rgba(0,0,0,.88));transition:opacity 2s ease;z-index:5}
+  #title h1{font-weight:200;letter-spacing:.9em;margin:0 0 0 .9em;font-size:clamp(34px,8vw,92px);color:#e6ebef}
+  #title .part{letter-spacing:.6em;font-size:12px;opacity:.55;margin:14px 0 52px .6em;text-transform:uppercase}
+  button{background:transparent;color:#dfe6ea;border:1px solid rgba(220,230,235,.45);padding:14px 38px;font-size:13px;
+    letter-spacing:.5em;text-indent:.5em;cursor:pointer;text-transform:uppercase;transition:all .4s}
+  button:hover{background:rgba(255,255,255,.1);border-color:#fff}
+  #title .note{position:absolute;bottom:26px;font-size:11px;letter-spacing:.2em;opacity:.4;max-width:90vw}
+  #hint{position:fixed;left:0;right:0;bottom:7vh;text-align:center;font-size:12px;letter-spacing:.35em;text-transform:uppercase;
+    opacity:0;transition:opacity 1.5s;pointer-events:none;color:#cfd6dc;z-index:3}
+  #sub{position:fixed;left:6vw;right:6vw;bottom:9vh;text-align:center;font-size:clamp(18px,2.6vw,30px);font-weight:300;
+    letter-spacing:.06em;color:#eef1f3;text-shadow:0 2px 14px #000,0 0 3px #000;opacity:0;transition:opacity .9s;pointer-events:none;z-index:3}
+  #end{background:#000;opacity:0;pointer-events:none;transition:opacity 2.2s ease;z-index:9}
+  #end.show{opacity:1;pointer-events:auto}
+  #end h2{font-weight:200;letter-spacing:.55em;margin:0 0 0 .55em;font-size:clamp(22px,4.6vw,56px);color:#f1f3f4}
+  #end button{margin-top:52px;opacity:0;transition:opacity 2s 2.4s,all .4s}
+  #end.show button{opacity:.8}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">Hold W / ↑ to walk &nbsp;·&nbsp; A D or mouse to look &nbsp;·&nbsp; Shift to hurry</div>
+<div id="sub"></div>
+
+<div id="title" class="layer">
+  <h1>FOG</h1>
+  <div class="part">Part 1</div>
+  <button id="go">Enter</button>
+  <div class="note">Headphones recommended &nbsp;·&nbsp; Touch: hold to walk, drag to look</div>
+</div>
+
+<div id="end" class="layer">
+  <h2>PROCEED IN PART 2</h2>
+  <button id="again">Replay</button>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+/* ---------------------------------------------------------------- setup */
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d', { alpha: false });
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+
+let W, H, focal, img, data, colRx, colK, vignette;
+
+function resize() {
+  const asp = innerWidth / innerHeight;
+  H = clamp(Math.round(innerHeight / 2), 220, 360);
+  W = clamp(Math.round(H * asp), 260, 800);
+  cv.width = W; cv.height = H;
+  focal = H * 0.95;
+  img = ctx.createImageData(W, H);
+  data = img.data;
+  for (let i = 3; i < data.length; i += 4) data[i] = 255;
+  colRx = new Float32Array(W); colK = new Float32Array(W);
+  for (let x = 0; x < W; x++) {
+    colRx[x] = (x + 0.5 - W / 2) / focal;
+    colK[x] = Math.sqrt(1 + colRx[x] * colRx[x]);
+  }
+  vignette = ctx.createRadialGradient(W / 2, H / 2, H * 0.28, W / 2, H / 2, Math.hypot(W, H) * 0.55);
+  vignette.addColorStop(0, 'rgba(0,0,0,0)');
+  vignette.addColorStop(0.65, 'rgba(0,0,0,.32)');
+  vignette.addColorStop(1, 'rgba(0,0,0,.88)');
+}
+addEventListener('resize', resize);
+resize();
+
+/* ----------------------------------------------------- procedural textures */
+function hash(x, y, s) {
+  let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 982451653);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967295;
+}
+function vnoise(x, y, per, s) {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const fx = x - x0, fy = y - y0;
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  const xa = ((x0 % per) + per) % per, xb = (xa + 1) % per;
+  const ya = ((y0 % per) + per) % per, yb = (ya + 1) % per;
+  return lerp(lerp(hash(xa, ya, s), hash(xb, ya, s), u), lerp(hash(xa, yb, s), hash(xb, yb, s), u), v);
+}
+function fbm(x, y, basePer, oct, s) {
+  let n = 0, amp = 0.5, per = basePer, tot = 0;
+  for (let o = 0; o < oct; o++) {
+    n += amp * vnoise(x * per, y * per, per, s + o);
+    tot += amp; amp *= 0.5; per *= 2;
+  }
+  return n / tot;
+}
+
+// polished concrete panel (tileable, 256²): mottling, pores, saw-cut joints, hairline cracks
+const T = new Uint8Array(256 * 256);
+(function makeConcrete() {
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+    let t = fbm(x / 256, y / 256, 3, 6, 7);
+    t = (t - 0.5) * 1.7 + 0.5;
+    const sp = hash(x, y, 99);
+    t += (sp - 0.5) * 0.09;
+    if (sp > 0.993) t -= 0.28;           // pores
+    if (x < 2 || y < 2) t *= 0.42;       // joint
+    else if (x === 2 || y === 2) t += 0.12;
+    T[y * 256 + x] = clamp(t, 0, 1) * 255;
+  }
+  // hairline cracks
+  let seed = 11;
+  for (let c = 0; c < 3; c++) {
+    let cx = 30 + hash(c, 1, seed) * 190, cy = 4;
+    for (let step = 0; step < 240; step++) {
+      cy += 1; cx += (hash(step, c, 5) - 0.5) * 1.8;
+      if (cy > 255) break;
+      const xi = clamp(cx | 0, 3, 252);
+      T[cy * 256 + xi] *= 0.55; T[cy * 256 + xi + 1] *= 0.8;
+    }
+  }
+})();
+const S = new Uint8Array(256 * 256);   // large-scale stains / sheen variation
+(function makeStains() {
+  for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++)
+    S[y * 256 + x] = clamp(fbm(x / 256, y / 256, 4, 5, 31), 0, 1) * 255;
+})();
+const TEXK = 256 / 4, TEXOFF = 256 * 4096;   // 4 m panels
+const STK = 256 / 48, STOFF = 256 * 4096;    // 48 m stain tile
+
+// drifting ground-fog cloud tile (alpha only)
+const cloud = document.createElement('canvas'); cloud.width = 256; cloud.height = 64;
+(function makeCloud() {
+  const c = cloud.getContext('2d'), id = c.createImageData(256, 64);
+  for (let y = 0; y < 64; y++) for (let x = 0; x < 256; x++) {
+    let n = fbm(x / 256, y / 64 * 0.25, 4, 5, 55);
+    n = clamp((n - 0.38) * 2.6, 0, 1);
+    const edge = Math.sin(y / 63 * Math.PI);
+    const i = (y * 256 + x) * 4;
+    id.data[i] = 205; id.data[i + 1] = 215; id.data[i + 2] = 225;
+    id.data[i + 3] = n * edge * 255;
+  }
+  c.putImageData(id, 0, 0);
+})();
+
+// film grain tiles
+const grain = [];
+for (let k = 0; k < 4; k++) {
+  const g = document.createElement('canvas'); g.width = g.height = 128;
+  const c = g.getContext('2d'), id = c.createImageData(128, 128);
+  for (let i = 0; i < id.data.length; i += 4) {
+    const v = Math.random() * 255;
+    id.data[i] = id.data[i + 1] = id.data[i + 2] = v; id.data[i + 3] = 255;
+  }
+  c.putImageData(id, 0, 0);
+  grain.push(ctx.createPattern(g, 'repeat'));
+}
+
+/* ------------------------------------------------------------------ world */
+const CAM_H = 1.68;
+const DENS = 0.08;
+const FC = [100, 109, 119];     // fog colour at the horizon
+const ST = [5, 7, 10];          // darkness overhead
+const MAN = { x: 0, z: 44 };
+const LAMP = { x: 0, z: 49.5, h: 1.45 };
+
+const P = { x: 0, z: 0, yaw: 0, phase: 0, speed: 0, bob: 0 };
+let state = 'title';   // title | play | meet | black | end
+let time = 0, fade = 1, fadeTarget = 1, fadeSpeed = 1;
+let lampI = 1, mt = 0, hintT = 0, sway = 0, lookUp = 0;
+
+let horizonY = 0, sY = 0, cY = 1;
+function project(wx, wz, h) {
+  const dx = wx - P.x, dz = wz - P.z;
+  const d = dx * sY + dz * cY;
+  const lat = dx * cY - dz * sY;
+  return { d, x: W / 2 + lat / d * focal, y: horizonY + (CAM_H - h) * focal / d };
+}
+
+/* ------------------------------------------------------------------ audio */
+let AC = null, master, bus, whiteBuf;
+function initAudio() {
+  try {
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    master = AC.createGain(); master.gain.value = 0; master.connect(AC.destination);
+    const dry = AC.createGain(); dry.gain.value = 0.85; dry.connect(master);
+    const conv = AC.createConvolver();
+    const len = AC.sampleRate * 3.2, ir = AC.createBuffer(2, len, AC.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = ir.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.8);
+    }
+    conv.buffer = ir;
+    const wet = AC.createGain(); wet.gain.value = 0.55; conv.connect(wet); wet.connect(master);
+    bus = AC.createGain(); bus.connect(dry); bus.connect(conv);
+
+    whiteBuf = AC.createBuffer(1, AC.sampleRate * 0.5, AC.sampleRate);
+    const w = whiteBuf.getChannelData(0);
+    for (let i = 0; i < w.length; i++) w[i] = Math.random() * 2 - 1;
+
+    // brown-noise air
+    const nb = AC.createBuffer(1, AC.sampleRate * 6, AC.sampleRate), nd = nb.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < nd.length; i++) { last = (last + 0.02 * (Math.random() * 2 - 1)) / 1.02; nd[i] = last * 3.2; }
+    const ns = AC.createBufferSource(); ns.buffer = nb; ns.loop = true;
+    const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 260;
+    const ng = AC.createGain(); ng.gain.value = 0.55;
+    ns.connect(lp); lp.connect(ng); ng.connect(bus); ns.start();
+
+    // low drone
+    [[48.9, 0.05], [73.4, 0.03], [97.8, 0.012]].forEach(([f, g], i) => {
+      const o = AC.createOscillator(); o.type = 'sine'; o.frequency.value = f;
+      const og = AC.createGain(); og.gain.value = g;
+      const lfo = AC.createOscillator(); lfo.frequency.value = 0.05 + i * 0.03;
+      const lg = AC.createGain(); lg.gain.value = g * 0.6;
+      lfo.connect(lg); lg.connect(og.gain);
+      o.connect(og); og.connect(bus); o.start(); lfo.start();
+    });
+    master.gain.setTargetAtTime(0.9, AC.currentTime, 1.2);
+  } catch (e) { AC = null; }
+}
+function footstep(side) {
+  if (!AC) return;
+  const t = AC.currentTime;
+  const src = AC.createBufferSource(); src.buffer = whiteBuf;
+  src.playbackRate.value = 0.9 + Math.random() * 0.25;
+  const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 650 + Math.random() * 250; bp.Q.value = 0.8;
+  const g = AC.createGain();
+  g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.5, t + 0.004);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+  const pan = AC.createStereoPanner ? AC.createStereoPanner() : null;
+  if (pan) pan.pan.value = side * 0.15;
+  src.connect(bp); bp.connect(g);
+  if (pan) { g.connect(pan); pan.connect(bus); } else g.connect(bus);
+  src.start(t, Math.random() * 0.3, 0.2);
+  const o = AC.createOscillator(); o.type = 'sine';
+  o.frequency.setValueAtTime(95, t); o.frequency.exponentialRampToValueAtTime(48, t + 0.12);
+  const og = AC.createGain();
+  og.gain.setValueAtTime(0.35, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+  o.connect(og); og.connect(bus); o.start(t); o.stop(t + 0.2);
+}
+function impactAndSilence() {
+  if (!AC) return;
+  const t = AC.currentTime;
+  const o = AC.createOscillator(); o.type = 'sine';
+  o.frequency.setValueAtTime(70, t); o.frequency.exponentialRampToValueAtTime(28, t + 0.35);
+  const g = AC.createGain(); g.gain.setValueAtTime(1.2, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.4);
+  o.connect(g); g.connect(master); o.start(t); o.stop(t + 0.45);
+  const s = AC.createBufferSource(); s.buffer = whiteBuf;
+  const bp = AC.createBiquadFilter(); bp.type = 'lowpass'; bp.frequency.value = 900;
+  const sg = AC.createGain(); sg.gain.setValueAtTime(0.9, t); sg.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
+  s.connect(bp); bp.connect(sg); sg.connect(master); s.start(t);
+  master.gain.cancelScheduledValues(t);
+  master.gain.setValueAtTime(master.gain.value, t);
+  master.gain.setTargetAtTime(0, t + 0.28, 0.02);       // hard cut to silence
+}
+
+/* ------------------------------------------------------------------ input */
+const keys = {};
+let touchWalk = false, touchX = null;
+addEventListener('keydown', e => { keys[e.code] = true; if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault(); });
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('mousemove', e => {
+  if (state === 'play' && document.pointerLockElement === cv) P.yaw += e.movementX * 0.0022;
+});
+addEventListener('pointerdown', e => {
+  if (state !== 'play') return;
+  if (e.pointerType === 'mouse') { if (cv.requestPointerLock) try { cv.requestPointerLock(); } catch (_) {} }
+  else { touchWalk = true; touchX = e.clientX; }
+});
+addEventListener('pointermove', e => {
+  if (state === 'play' && touchWalk && e.pointerType !== 'mouse') { P.yaw += (e.clientX - touchX) * 0.005; touchX = e.clientX; }
+});
+addEventListener('pointerup', () => { touchWalk = false; });
+addEventListener('pointercancel', () => { touchWalk = false; });
+
+/* --------------------------------------------------------------- subtitles */
+const sub = $('sub');
+let subTimer = 0;
+function say(text, ms) {
+  sub.textContent = text; sub.style.opacity = 1;
+  clearTimeout(subTimer); subTimer = setTimeout(() => { sub.style.opacity = 0; }, ms);
+}
+
+/* --------------------------------------------------------------- game flow */
+function begin() {
+  initAudio();
+  if (AC && AC.state === 'suspended') AC.resume();
+  $('title').style.opacity = 0; $('title').style.pointerEvents = 'none';
+  state = 'play'; fadeTarget = 0; fadeSpeed = 0.33;
+  setTimeout(() => { $('hint').style.opacity = 0.6; }, 2500);
+  setTimeout(() => { $('hint').style.opacity = 0; }, 12000);
+  if (cv.requestPointerLock) try { cv.requestPointerLock(); } catch (_) {}
+}
+$('go').addEventListener('click', begin);
+$('again').addEventListener('click', () => location.reload());
+
+const LINES = [
+  [0.8, 'There you are.', 2800],
+  [4.2, 'I\'ve been standing here a long time.', 3400],
+  [8.4, 'Don\'t look back. Just listen.', 3000],
+  [12.6, 'It\'s already started.', 2200],
+];
+let lineIdx = 0;
+const MEET_END = 15.4;
+
+function angDiff(a, b) { let d = b - a; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; return d; }
+
+let lastStep = 0;
+function update(dt) {
+  time += dt;
+  fade += clamp(fadeTarget - fade, -fadeSpeed * dt, fadeSpeed * dt);
+
+  let walk = 0, targetSpeed = 0;
+  if (state === 'play') {
+    const fwd = (keys.KeyW || keys.ArrowUp || touchWalk) ? 1 : (keys.KeyS || keys.ArrowDown) ? -0.45 : 0;
+    targetSpeed = fwd * ((keys.ShiftLeft || keys.ShiftRight) ? 3.1 : 1.65);
+    P.yaw += ((keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0)) * 1.5 * dt;
+    const dxm = MAN.x - P.x, dzm = MAN.z - P.z;
+    if (Math.hypot(dxm, dzm) < 3.8) { state = 'meet'; mt = 0; lineIdx = 0; $('hint').style.opacity = 0; }
+  } else if (state === 'meet') {
+    mt += dt;
+    const dxm = MAN.x - P.x, dzm = MAN.z - P.z, dm = Math.hypot(dxm, dzm);
+    P.yaw += angDiff(P.yaw, Math.atan2(dxm, dzm)) * Math.min(1, 2.2 * dt);
+    targetSpeed = dm > 2.7 ? 0.9 : 0;
+    lookUp = Math.min(1, lookUp + dt * 0.1);
+    while (lineIdx < LINES.length && mt >= LINES[lineIdx][0]) { say(LINES[lineIdx][1], LINES[lineIdx][2]); lineIdx++; }
+    if (mt > 11.2) lampI = 0.35 + Math.random() * 0.9 * (Math.random() < 0.55 ? 1 : 0.2);
+    if (mt >= MEET_END) {
+      state = 'black'; fade = 1; fadeTarget = 1; lampI = 0;
+      sub.style.opacity = 0; impactAndSilence();
+      setTimeout(() => { state = 'end'; $('end').classList.add('show'); }, 2600);
+    }
+  } else if (state === 'title') {
+    targetSpeed = 0;
+  }
+
+  P.speed += (targetSpeed - P.speed) * Math.min(1, 5 * dt);
+  if (state === 'play' || state === 'meet') {
+    P.x += Math.sin(P.yaw) * P.speed * dt;
+    P.z += Math.cos(P.yaw) * P.speed * dt;
+  }
+  const mag = Math.abs(P.speed);
+  P.phase += mag * dt / 0.78;
+  P.bob += ((mag > 0.05 ? Math.min(mag / 1.65, 1.5) : 0) - P.bob) * Math.min(1, 6 * dt);
+  const stepNo = Math.floor(P.phase);
+  if (stepNo !== lastStep) { lastStep = stepNo; if (mag > 0.25) footstep(stepNo & 1 ? 1 : -1); }
+  sway = Math.sin(P.phase * Math.PI) * 0.0035 * P.bob;
+}
+
+/* -------------------------------------------------------------- rendering */
+function renderWorld() {
+  const idle = Math.sin(time * 1.1) * H * 0.0016;
+  const bobY = -Math.abs(Math.sin(P.phase * Math.PI)) * H * 0.012 * P.bob + idle;
+  horizonY = H * 0.5 + bobY;
+  const yawR = P.yaw + sway;
+  sY = Math.sin(yawR); cY = Math.cos(yawR);
+  const dens = DENS * (1 + 0.07 * Math.sin(time * 0.23));
+
+  const lp = project(LAMP.x, LAMP.z, LAMP.h);
+  const lampOk = lp.d > 0.5;
+  const lsx = lampOk ? lp.x : -9999;
+  const glossK = lampOk ? lampI * 1.35 * Math.exp(-lp.d * dens * 0.85) : 0;
+
+  const buf = data, w4 = W * 4;
+  for (let y = 0; y < H; y++) {
+    const dy = y + 0.5 - horizonY;
+    let i = y * w4;
+    if (dy <= 0) {                       // darkness above the fog
+      const t = Math.pow(clamp(-dy / horizonY, 0, 1), 0.5);
+      const r = FC[0] + (ST[0] - FC[0]) * t, g = FC[1] + (ST[1] - FC[1]) * t, b = FC[2] + (ST[2] - FC[2]) * t;
+      for (let x = 0; x < W; x++) { buf[i++] = r; buf[i++] = g; buf[i++] = b; i++; }
+      continue;
+    }
+    const d = CAM_H * focal / dy;
+    if (d * dens > 5.4) {                // fully fogged
+      for (let x = 0; x < W; x++) { buf[i++] = FC[0]; buf[i++] = FC[1]; buf[i++] = FC[2]; i++; }
+      continue;
+    }
+    const fadeC = clamp(1 - d / 16, 0, 1);
+    const sig = W * 0.010 + dy * 0.055;
+    const inv2 = 1 / (2 * sig * sig);
+    const vf = Math.exp(-dy / (H * 0.30)) * clamp(dy / 3, 0, 1);
+    const baseX = P.x, baseZ = P.z;
+    for (let x = 0; x < W; x++) {
+      const rx = colRx[x];
+      const wx = baseX + d * (sY + rx * cY), wz = baseZ + d * (cY - rx * sY);
+      const tx = T[(((wz * TEXK + TEXOFF) | 0) & 255) << 8 | (((wx * TEXK + TEXOFF) | 0) & 255)] * 0.0039216;
+      const st = S[(((wz * STK + STOFF) | 0) & 255) << 8 | (((wx * STK + STOFF) | 0) & 255)] * 0.0039216;
+      let sh = (0.15 + (0.5 + (tx - 0.5) * 1.5 * fadeC) * 0.32) * (0.72 + 0.56 * st);
+      const lx = wx - LAMP.x, lz = wz - LAMP.z;
+      const light = 0.62 + lampI * 0.9 / (1 + (lx * lx + lz * lz) * 0.0025);
+      sh *= light;
+      const dxs = x - lsx;
+      const gl = glossK * vf * Math.exp(-dxs * dxs * inv2) * (0.4 + tx * 1.1);
+      const f = Math.exp(-d * colK[x] * dens), nf = 1 - f;
+      buf[i++] = (sh * 0.96 + gl) * 255 * f + FC[0] * nf;
+      buf[i++] = (sh * 1.00 + gl * 0.92) * 255 * f + FC[1] * nf;
+      buf[i++] = (sh * 1.05 + gl * 0.78) * 255 * f + FC[2] * nf;
+      i++;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // light glow around the source behind him
+  if (lampOk) {
+    const pr = project(LAMP.x, LAMP.z, LAMP.h);
+    const a = (0.2 + 0.55 * Math.exp(-pr.d * dens * 0.7)) * lampI;
+    const R = clamp(focal * 2.4 / pr.d, H * 0.22, H * 1.15);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    let gr = ctx.createRadialGradient(pr.x, pr.y, 0, pr.x, pr.y, R);
+    gr.addColorStop(0, `rgba(255,232,196,${a})`);
+    gr.addColorStop(0.25, `rgba(210,190,160,${a * 0.5})`);
+    gr.addColorStop(1, 'rgba(120,130,150,0)');
+    ctx.fillStyle = gr; ctx.fillRect(pr.x - R, pr.y - R, R * 2, R * 2);
+    const R2 = R * 0.2;
+    gr = ctx.createRadialGradient(pr.x, pr.y, 0, pr.x, pr.y, R2);
+    gr.addColorStop(0, `rgba(255,250,240,${a * 1.1})`);
+    gr.addColorStop(1, 'rgba(255,240,220,0)');
+    ctx.fillStyle = gr; ctx.fillRect(pr.x - R2, pr.y - R2, R2 * 2, R2 * 2);
+    ctx.restore();
+  }
+  drawMan(dens);
+  drawCloud();
+}
+
+function drawCloud() {
+  const bandTop = horizonY - H * 0.24, bandH = H * 0.34;
+  const layers = [[1.9, 0.11, 6, 0.0], [1.2, 0.07, 11, 0.5], [2.6, 0.06, 17, 0.25]];
+  ctx.save();
+  for (const [scale, alpha, speed, off] of layers) {
+    const tileW = W * scale;
+    let ox = ((-P.yaw * W * 1.4 * scale - time * speed * 0.6 + off * tileW) % tileW + tileW) % tileW;
+    ctx.globalAlpha = alpha * (0.8 + 0.2 * Math.sin(time * 0.4 + off * 9));
+    for (let x = -ox; x < W; x += tileW) ctx.drawImage(cloud, x, bandTop + off * 10, tileW, bandH);
+  }
+  ctx.restore();
+}
+
+function drawMan(dens) {
+  const f0 = project(MAN.x, MAN.z, 0);
+  if (f0.d < 0.35) return;
+  const d = f0.d, s = focal / d;
+  const fogF = Math.exp(-d * dens);
+  if (fogF < 0.012) return;
+  const mix = (c, fc) => Math.round(c * fogF + fc * (1 - fogF));
+  const col = (r, g, b) => `rgb(${mix(r, FC[0])},${mix(g, FC[1])},${mix(b, FC[2])})`;
+  const cx = f0.x + Math.sin(time * 0.7) * 0.004 * s, fy = f0.y;
+  const X = m => cx + m * s, Y = h => fy - h * s;
+  const breathe = Math.sin(time * 1.3) * 0.006;
+
+  ctx.save();
+  // long shadow thrown toward the viewer (light is behind him)
+  const sh = project(MAN.x + (MAN.x - LAMP.x) * 0.25, MAN.z - 4.5, 0);
+  if (sh.d > 0.3) {
+    const s2 = focal / sh.d;
+    const gr = ctx.createLinearGradient(0, fy, 0, sh.y);
+    gr.addColorStop(0, `rgba(0,0,0,${0.55 * fogF})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = gr;
+    ctx.beginPath();
+    ctx.moveTo(cx - 0.22 * s, fy); ctx.lineTo(cx + 0.22 * s, fy);
+    ctx.lineTo(sh.x + 0.34 * s2, sh.y); ctx.lineTo(sh.x - 0.34 * s2, sh.y);
+    ctx.closePath(); ctx.fill();
+  }
+  ctx.save(); ctx.translate(cx, fy); ctx.scale(1, 0.16);
+  const cg = ctx.createRadialGradient(0, 0, 0, 0, 0, 0.8 * s);
+  cg.addColorStop(0, `rgba(0,0,0,${0.7 * fogF})`); cg.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = cg; ctx.beginPath(); ctx.arc(0, 0, 0.8 * s, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+
+  const body = col(9, 10, 12), cloth = col(15, 16, 19);
+  const rim = `rgba(255,226,180,${0.30 * fogF * lampI})`;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+
+  // legs + shoes
+  ctx.strokeStyle = body; ctx.lineWidth = 0.17 * s;
+  ctx.beginPath(); ctx.moveTo(X(-0.095), Y(0.86)); ctx.lineTo(X(-0.10), Y(0.07)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(X(0.095), Y(0.86)); ctx.lineTo(X(0.10), Y(0.07)); ctx.stroke();
+  ctx.fillStyle = col(4, 4, 5);
+  ctx.beginPath(); ctx.ellipse(X(-0.105), Y(0.035), 0.1 * s, 0.045 * s, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(X(0.105), Y(0.035), 0.1 * s, 0.045 * s, 0, 0, 7); ctx.fill();
+
+  // torso (hoodie)
+  ctx.fillStyle = cloth;
+  ctx.beginPath();
+  ctx.moveTo(X(-0.215), Y(0.80)); ctx.lineTo(X(-0.235), Y(1.10 + breathe));
+  ctx.quadraticCurveTo(X(-0.285), Y(1.40 + breathe), X(-0.255), Y(1.50 + breathe));
+  ctx.quadraticCurveTo(X(-0.14), Y(1.57 + breathe), X(-0.07), Y(1.58 + breathe));
+  ctx.lineTo(X(0.07), Y(1.58 + breathe));
+  ctx.quadraticCurveTo(X(0.14), Y(1.57 + breathe), X(0.255), Y(1.50 + breathe));
+  ctx.quadraticCurveTo(X(0.285), Y(1.40 + breathe), X(0.235), Y(1.10 + breathe));
+  ctx.lineTo(X(0.215), Y(0.80)); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = rim; ctx.lineWidth = Math.max(1, 0.012 * s); ctx.stroke();
+
+  // arms
+  ctx.strokeStyle = cloth; ctx.lineWidth = 0.115 * s;
+  ctx.beginPath(); ctx.moveTo(X(-0.25), Y(1.46)); ctx.lineTo(X(-0.325), Y(1.15)); ctx.lineTo(X(-0.30), Y(0.86)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(X(0.25), Y(1.46)); ctx.lineTo(X(0.325), Y(1.15)); ctx.lineTo(X(0.30), Y(0.86)); ctx.stroke();
+  ctx.strokeStyle = rim; ctx.lineWidth = Math.max(1, 0.01 * s);
+  ctx.beginPath(); ctx.moveTo(X(-0.375), Y(1.2)); ctx.lineTo(X(-0.355), Y(0.9)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(X(0.375), Y(1.2)); ctx.lineTo(X(0.355), Y(0.9)); ctx.stroke();
+  ctx.fillStyle = col(36, 30, 27);   // hands
+  ctx.beginPath(); ctx.ellipse(X(-0.30), Y(0.80), 0.045 * s, 0.065 * s, 0.1, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(X(0.30), Y(0.80), 0.045 * s, 0.065 * s, -0.1, 0, 7); ctx.fill();
+
+  // hood + head
+  const hy = 1.70 + breathe, tilt = lookUp * 0.012;
+  ctx.fillStyle = cloth;
+  ctx.beginPath(); ctx.ellipse(X(0), Y(hy), 0.155 * s, 0.185 * s, 0, 0, 7); ctx.fill();
+  ctx.strokeStyle = rim; ctx.lineWidth = Math.max(1, 0.012 * s);
+  ctx.beginPath(); ctx.ellipse(X(0), Y(hy), 0.155 * s, 0.185 * s, 0, -2.4, -0.7); ctx.stroke();
+  // face in shadow, only readable when close
+  const near = clamp((7 - d) / 5, 0, 1) * fogF;
+  ctx.fillStyle = col(6, 6, 8);
+  ctx.beginPath(); ctx.ellipse(X(0), Y(hy - 0.012 - tilt), 0.092 * s, 0.122 * s, 0, 0, 7); ctx.fill();
+  if (near > 0.02) {
+    const fx = X(0), fyc = Y(hy - 0.012 - tilt), fr = 0.12 * s;
+    const fg = ctx.createRadialGradient(fx, fyc - fr * 0.1, 0, fx, fyc, fr);
+    fg.addColorStop(0, `rgba(88,72,64,${0.55 * near})`);
+    fg.addColorStop(0.7, `rgba(34,28,26,${0.45 * near})`);
+    fg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = fg;
+    ctx.beginPath(); ctx.ellipse(fx, fyc, 0.088 * s, 0.118 * s, 0, 0, 7); ctx.fill();
+    // brow shadow
+    ctx.fillStyle = `rgba(0,0,0,${0.75 * near})`;
+    ctx.fillRect(fx - 0.085 * s, fyc - 0.052 * s, 0.17 * s, 0.032 * s);
+    // eyes
+    const er = Math.max(0.7, 0.0085 * s);
+    ctx.fillStyle = `rgba(215,222,228,${0.8 * near})`;
+    ctx.beginPath(); ctx.ellipse(fx - 0.035 * s, fyc - 0.0 * s, er * 1.5, er * 0.8, 0, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(fx + 0.035 * s, fyc - 0.0 * s, er * 1.5, er * 0.8, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = `rgba(5,5,6,${near})`;
+    ctx.beginPath(); ctx.arc(fx - 0.035 * s, fyc, er * 0.6, 0, 7); ctx.fill();
+    ctx.beginPath(); ctx.arc(fx + 0.035 * s, fyc, er * 0.6, 0, 7); ctx.fill();
+    // nose / mouth hints
+    ctx.strokeStyle = `rgba(0,0,0,${0.5 * near})`; ctx.lineWidth = Math.max(0.7, 0.008 * s);
+    ctx.beginPath(); ctx.moveTo(fx, fyc + 0.012 * s); ctx.lineTo(fx - 0.008 * s, fyc + 0.05 * s); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(fx - 0.026 * s, fyc + 0.083 * s); ctx.lineTo(fx + 0.026 * s, fyc + 0.083 * s); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function post() {
+  ctx.fillStyle = vignette; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.globalCompositeOperation = 'overlay';
+  ctx.globalAlpha = 0.05;
+  ctx.fillStyle = grain[(Math.random() * 4) | 0];
+  const ox = (Math.random() * 128) | 0, oy = (Math.random() * 128) | 0;
+  ctx.translate(ox, oy); ctx.fillRect(-ox, -oy, W, H);
+  ctx.restore();
+  if (fade > 0.001) { ctx.fillStyle = `rgba(0,0,0,${fade})`; ctx.fillRect(0, 0, W, H); }
+}
+
+/* ------------------------------------------------------------------- loop */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  update(dt);
+  if (state === 'black' || state === 'end') {
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  } else {
+    renderWorld(); post();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// handy for testing
+window.__game = { P, MAN, begin, get state() { return state; }, set state(v) { state = v; }, setFade(v) { fade = fadeTarget = v; } };
+})();
+</script>
+</body>
+</html>
