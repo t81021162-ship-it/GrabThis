@@ -1,0 +1,9 @@
+{
+  "_note": "SIMULATION defaults only. Never exported as-is; export_to_pi.py requires a reviewed pins.json.",
+  "motors": {"driver": "sim", "left_pwm": 12, "right_pwm": 13, "left_dir": 5, "right_dir": 6},
+  "ultrasonic": {"trigger": 23, "echo": 24},
+  "servos": {"pan": 18},
+  "i2c": {"bus": 1, "devices": {}},
+  "safety": {"max_duty": 0.6, "estop_pin": null, "watchdog_s": 0.5},
+  "hardware_verified": false
+}

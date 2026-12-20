@@ -1,0 +1,5 @@
+pins.json
+dist/
+__pycache__/
+*.img
+*.dtb
