@@ -1,6 +1,8 @@
 # Pi robot sim workspace (Termux / Linux)
 
-## Assets (not included — supply your own)
+## Assets
+Easiest: `pkg install curl xz-utils mtools openssl-tool qemu-utils && PI_PASS=yourpass ./fetch_assets.sh`
+(official downloads.raspberrypi.com image, sha256-checked; extracts kernel/dtb, enables SSH, resizes). Manual steps:
 - `raspios.img` — Raspberry Pi OS Lite **arm64** image from raspberrypi.com, unpacked. Resize to a power of 2: `qemu-img resize -f raw raspios.img 8G`.
 - `kernel8.img` and `bcm2710-rpi-3-b.dtb` — copy from the image's boot (FAT) partition.
 - Enable SSH + a user before first boot: on the boot partition create an empty `ssh` file and a `userconf.txt` (`pi:<openssl passwd -6 hash>`).
