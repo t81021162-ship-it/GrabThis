@@ -11,7 +11,7 @@ for t in curl xz mcopy sha256sum; do command -v $t >/dev/null || { echo "[x] mis
 echo "[i] $URL"
 [[ -f "$XZ" ]] || curl -fL -C - -o "$XZ.part" "$URL" && { [[ -f "$XZ" ]] || mv "$XZ.part" "$XZ"; }
 curl -fsL "$URL.sha256" | awk -v f="$XZ" '{print $1"  "f}' | sha256sum -c -
-[[ -f raspios.img ]] || xz -dkc "$XZ" > raspios.img
+[[ -f raspios.img ]] || { xz -dkc "$XZ" > raspios.img.tmp && mv raspios.img.tmp raspios.img; } || { rm -f raspios.img.tmp; echo "[x] unpack failed (need ~4.5G free: df -h ~)" >&2; exit 1; }
 # Boot partition = first partition; read its start sector from the MBR (bytes 454..457, little-endian).
 start=$(od -An -t u4 -j 454 -N 4 raspios.img | tr -d ' ')
 export MTOOLS_SKIP_CHECK=1
