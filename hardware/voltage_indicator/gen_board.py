@@ -30,10 +30,11 @@ def place(ref, val, lib, fpname, x, y, rot, pads):
     board.Add(f); return f
 
 # ---- parts -------------------------------------------------------------
-J1 = place("J1", "VIN / GND", "TerminalBlock_Phoenix", "TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal", 5, 10, 270, {1: "VIN", 2: "GND"})
-U2 = place("U2", "L78L05_SOT-89", "Package_TO_SOT_SMD", "SOT-89-3", 14, 8, 0, {1: "+5V", 2: "GND", 3: "VIN"})
+J1 = place("J1", "VIN / GND", "TerminalBlock_Phoenix", "TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal", 5, 13, 270, {1: "VIN", 2: "GND"})
+U2 = place("U2", "L78L05_SOT-89", "Package_TO_SOT_SMD", "SOT-89-3", 14, 8, 0, {1: "+5V", 2: "GND", 3: "VINP"})
 U1 = place("U1", "LM393", "Package_SO", "SOIC-8_3.9x4.9mm_P1.27mm", 30, 15, 0,
            {1: "OUT10", 2: "DIV10", 3: "VREF", 4: "GND", 5: "VREF", 6: "DIV20", 7: "OUT20", 8: "+5V"})
+place("D3", "SS14", "Diode_SMD", "D_SMA", 8, 5, 270, {1: "VINP", 2: "VIN"})  # reverse-polarity protection for U2
 def R(ref, val, x, y, rot, a, b): return place(ref, val, "Resistor_SMD", "R_0603_1608Metric", x, y, rot, {1: a, 2: b})
 def C(ref, val, x, y, rot, a, b): return place(ref, val, "Capacitor_SMD", "C_0603_1608Metric", x, y, rot, {1: a, 2: b})
 C("C1", "1u", 14, 13, 0, "VIN", "GND")
@@ -71,8 +72,10 @@ def via(netname, x, y, dia=0.8, drill=0.4):
     v.SetViaType(pcbnew.VIATYPE_THROUGH); v.SetNet(net(netname)); board.Add(v)
 
 # VIN
-trk("VIN", [(5,10),(10,10),(10,9.5),(12.05,9.5)], 0.5)
-trk("VIN", [(10,10),(10,26),(35,26)], 0.5)
+trk("VIN", [(5,13),(10,13)], 0.5)
+trk("VIN", [(8,13),(8,7)], 0.5)
+trk("VINP", [(8,3),(10.9,3),(10.9,9.5),(12.05,9.5)], 0.3)
+trk("VIN", [(10,13),(10,26),(35,26)], 0.5)
 trk("VIN", [(10,13),(13.225,13)], 0.5)
 trk("VIN", [(20,22.825),(20,26)], 0.5)
 trk("VIN", [(35,22.825),(35,26)], 0.5)
@@ -116,7 +119,7 @@ def text(s, x, y, size=1.0):
     t = pcbnew.PCB_TEXT(board); t.SetText(s); t.SetPosition(P(x, y))
     t.SetLayer(pcbnew.F_SilkS); t.SetTextSize(VECTOR2I(mm(size), mm(size))); t.SetTextThickness(mm(0.15)); board.Add(t)
 text("10V", 47, 5); text("20V", 47, 9)
-text("VIN", 5, 6.5, 0.8); text("GND", 5, 19.5, 0.8)
+text("VIN", 5, 9.5, 0.8); text("GND", 5, 22.5, 0.8)
 text("Voltage Level Indicator 10V/20V", 25, 28.5, 0.8)
 
 z = pcbnew.ZONE(board)
